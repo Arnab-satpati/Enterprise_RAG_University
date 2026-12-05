@@ -21,6 +21,7 @@ if settings.LOGFIRE_TOKEN:
     )
 
 # Now safe to import app modules - logfire is already active
+import logging
 import os
 import tempfile
 import threading
@@ -49,6 +50,8 @@ from app.services.retrieval.document_service import (
     list_user_documents,
 )
 from app.services.retrieval.qdrant_service import start_expired_document_cleanup
+
+logger = logging.getLogger(__name__)
 
 # Custom Prometheus metrics
 RAG_REQUESTS_TOTAL = Counter(
@@ -431,6 +434,7 @@ def upload_document(
         raise HTTPException(status_code=422, detail=str(e)) from e
     except Exception as e:
         logfire.error(f"Document upload processing failed: {e}")
+        logger.exception("Document upload processing failed.")
         raise HTTPException(status_code=500, detail="The document could not be processed.") from e
     finally:
         if temp_path and os.path.exists(temp_path):

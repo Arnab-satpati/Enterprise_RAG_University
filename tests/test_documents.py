@@ -25,6 +25,37 @@ def test_search_filter_includes_shared_and_current_session_only():
     assert len(shared_only_filter.should) == 1
 
 
+def test_private_document_payload_indexes_are_created_when_missing(monkeypatch):
+    class FakeQdrant:
+        def __init__(self):
+            self.payload_schema = {}
+            self.created_indexes = []
+
+        def collection_exists(self, collection_name):
+            return True
+
+        def get_collection(self, collection_name):
+            return SimpleNamespace(payload_schema=self.payload_schema)
+
+        def create_payload_index(self, collection_name, field_name, field_schema, wait):
+            self.created_indexes.append((field_name, field_schema, wait))
+            self.payload_schema[field_name] = SimpleNamespace(data_type=field_schema)
+
+    fake_qdrant = FakeQdrant()
+    monkeypatch.setattr(qdrant_service, "client", fake_qdrant)
+    monkeypatch.setattr(qdrant_service.settings, "QDRANT_COLLECTION", "test-documents")
+
+    qdrant_service.ensure_private_document_indexes()
+    qdrant_service.ensure_private_document_indexes()
+
+    assert fake_qdrant.created_indexes == [
+        ("owner_id", models.PayloadSchemaType.KEYWORD, True),
+        ("document_id", models.PayloadSchemaType.KEYWORD, True),
+        ("source_key", models.PayloadSchemaType.KEYWORD, True),
+        ("expires_at", models.PayloadSchemaType.FLOAT, True),
+    ]
+
+
 def test_qdrant_returns_shared_and_unexpired_current_session_documents():
     local_qdrant = QdrantClient(":memory:")
     local_qdrant.create_collection(
@@ -135,6 +166,7 @@ def test_delete_user_document_cannot_delete_another_session_upload(monkeypatch):
     )
     monkeypatch.setattr(document_service, "client", local_qdrant)
     monkeypatch.setattr(document_service.settings, "QDRANT_COLLECTION", collection_name)
+    monkeypatch.setattr(document_service, "ensure_private_document_indexes", lambda: None)
 
     try:
         assert not document_service.delete_user_document("session-a", "doc-other")
@@ -171,6 +203,7 @@ def test_upload_replaces_same_filename_for_same_session(monkeypatch, tmp_path):
     monkeypatch.setattr(document_service, "client", fake_qdrant)
     monkeypatch.setattr(document_service, "embed_texts", lambda chunks: [[0.1] for _ in chunks])
     monkeypatch.setattr(document_service, "delete_expired_user_documents", lambda: None)
+    monkeypatch.setattr(document_service, "ensure_private_document_indexes", lambda: None)
 
     file_path = tmp_path / "guide.txt"
     file_path.write_text("A document about custom knowledge bases.", encoding="utf-8")
@@ -226,6 +259,7 @@ def test_list_user_documents_groups_chunks_and_filters_by_session(monkeypatch):
 
     monkeypatch.setattr(document_service, "client", FakeQdrant())
     monkeypatch.setattr(document_service, "delete_expired_user_documents", lambda: None)
+    monkeypatch.setattr(document_service, "ensure_private_document_indexes", lambda: None)
     monkeypatch.setattr(document_service.time, "time", lambda: 100)
 
     documents = document_service.list_user_documents("session-a")
@@ -313,6 +347,24 @@ def test_upload_endpoint_uses_session_and_sanitizes_filename(monkeypatch, auth_h
         "size_bytes": len(b"private notes"),
         "content": b"private notes",
     }
+
+
+def test_upload_endpoint_logs_unexpected_processing_errors(monkeypatch, auth_headers, caplog):
+    def fail_ingest(**kwargs):
+        raise RuntimeError("Qdrant filter requires an index")
+
+    monkeypatch.setattr(main, "ingest_user_document", fail_ingest)
+    client = TestClient(main.app)
+
+    response = client.post(
+        "/documents",
+        files={"file": ("notes.txt", b"private notes", "text/plain")},
+        headers={**auth_headers, "X-User-Id": "session-a"},
+    )
+
+    assert response.status_code == 500
+    assert "Document upload processing failed." in caplog.text
+    assert "Qdrant filter requires an index" in caplog.text
 
 
 def test_delete_endpoint_uses_requesting_session(monkeypatch, auth_headers):

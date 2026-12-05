@@ -12,9 +12,17 @@ from app.services.retrieval.embedding import embed_query
 # Initialize Qdrant Client
 client = QdrantClient(url=settings.QDRANT_URL, api_key=settings.QDRANT_API_KEY)
 _cleanup_lock = threading.Lock()
+_payload_index_lock = threading.Lock()
 _last_expired_cleanup = 0.0
 _cleanup_worker_started = False
 _EXPIRED_CLEANUP_INTERVAL_SECONDS = 3600
+
+_PRIVATE_DOCUMENT_INDEXES = {
+    "owner_id": models.PayloadSchemaType.KEYWORD,
+    "document_id": models.PayloadSchemaType.KEYWORD,
+    "source_key": models.PayloadSchemaType.KEYWORD,
+    "expires_at": models.PayloadSchemaType.FLOAT,
+}
 
 
 def _visibility_filter(user_id: str | None, now: float | None = None) -> models.Filter:
@@ -31,6 +39,29 @@ def _visibility_filter(user_id: str | None, now: float | None = None) -> models.
             )
         )
     return models.Filter(should=should)
+
+
+def ensure_private_document_indexes() -> None:
+    """Create indexes required by private-document filters on the shared collection."""
+    with _payload_index_lock:
+        if not client.collection_exists(settings.QDRANT_COLLECTION):
+            return
+
+        payload_schema = client.get_collection(settings.QDRANT_COLLECTION).payload_schema or {}
+        for field_name, field_schema in _PRIVATE_DOCUMENT_INDEXES.items():
+            index = payload_schema.get(field_name)
+            if index is None:
+                client.create_payload_index(
+                    collection_name=settings.QDRANT_COLLECTION,
+                    field_name=field_name,
+                    field_schema=field_schema,
+                    wait=True,
+                )
+            elif index.data_type != field_schema:
+                raise RuntimeError(
+                    f"Qdrant payload field {field_name!r} has index type {index.data_type!r}; "
+                    f"expected {field_schema!r}."
+                )
 
 
 def delete_expired_user_documents(now: float | None = None, force: bool = False) -> None:
@@ -68,6 +99,7 @@ def _expired_document_cleanup_worker() -> None:
 def start_expired_document_cleanup() -> None:
     """Run an immediate cleanup and start a low-cost hourly expiry sweep."""
     global _cleanup_worker_started
+    ensure_private_document_indexes()
     delete_expired_user_documents(force=True)
     with _cleanup_lock:
         if _cleanup_worker_started:

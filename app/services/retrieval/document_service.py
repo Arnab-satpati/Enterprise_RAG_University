@@ -10,7 +10,11 @@ from app.config import settings
 from app.ingestion.chunking.splitter import chunk_text
 from app.ingestion.loaders import parse_document
 from app.services.retrieval.embedding import embed_texts, get_embedding_dim
-from app.services.retrieval.qdrant_service import client, delete_expired_user_documents
+from app.services.retrieval.qdrant_service import (
+    client,
+    delete_expired_user_documents,
+    ensure_private_document_indexes,
+)
 
 DOCUMENT_RETENTION_SECONDS = 7 * 24 * 60 * 60
 MAX_DOCUMENT_TEXT_CHARS = 500_000
@@ -55,17 +59,17 @@ def _scroll_points(
 
 
 def _ensure_collection() -> None:
-    if client.collection_exists(settings.QDRANT_COLLECTION):
-        return
-    dimension = get_embedding_dim()
-    try:
-        client.create_collection(
-            collection_name=settings.QDRANT_COLLECTION,
-            vectors_config=models.VectorParams(size=dimension, distance=models.Distance.COSINE),
-        )
-    except Exception:
-        if not client.collection_exists(settings.QDRANT_COLLECTION):
-            raise
+    if not client.collection_exists(settings.QDRANT_COLLECTION):
+        dimension = get_embedding_dim()
+        try:
+            client.create_collection(
+                collection_name=settings.QDRANT_COLLECTION,
+                vectors_config=models.VectorParams(size=dimension, distance=models.Distance.COSINE),
+            )
+        except Exception:
+            if not client.collection_exists(settings.QDRANT_COLLECTION):
+                raise
+    ensure_private_document_indexes()
 
 
 def ingest_user_document(file_path: str, filename: str, owner_id: str, size_bytes: int) -> dict:
@@ -146,9 +150,10 @@ def ingest_user_document(file_path: str, filename: str, owner_id: str, size_byte
 
 def list_user_documents(owner_id: str) -> list[dict]:
     """Return unique, unexpired uploads belonging to one user session."""
-    delete_expired_user_documents()
     if not client.collection_exists(settings.QDRANT_COLLECTION):
         return []
+    ensure_private_document_indexes()
+    delete_expired_user_documents()
 
     documents: dict[str, dict] = {}
     for point in _scroll_points(_owner_filter(owner_id=owner_id, active_only=True)):
@@ -178,6 +183,7 @@ def delete_user_document(owner_id: str, document_id: str) -> bool:
     """Delete one document only when it belongs to the requesting user session."""
     if not client.collection_exists(settings.QDRANT_COLLECTION):
         return False
+    ensure_private_document_indexes()
     points_filter = _owner_filter(owner_id=owner_id, document_id=document_id)
     records, _ = client.scroll(
         collection_name=settings.QDRANT_COLLECTION,
