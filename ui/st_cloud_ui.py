@@ -16,7 +16,7 @@ def _secret(key: str, default: str = "") -> str:
     return str(value if value is not None else os.getenv(key, default))
 
 
-BACKEND_URL = _secret("BACKEND_URL", "http://localhost:8000").rstrip("/")
+BACKEND_URL = _secret("BACKEND_URL", "https://university-rag-api.onrender.com").rstrip("/")
 RAG_API_KEY = _secret("RAG_API_KEY")
 UI_ACCESS_CODE = _secret("UI_ACCESS_CODE")
 LOGFIRE_TOKEN = _secret("LOGFIRE_TOKEN")
