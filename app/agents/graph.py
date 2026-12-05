@@ -8,6 +8,7 @@ from app.agents.nodes.responder import generate_node
 from app.agents.nodes.retriever import retrieve_node
 from app.agents.state import AgentState
 from app.config import settings
+from app.policy import OUT_OF_SCOPE_LABEL
 
 
 def create_checkpointer() -> BaseCheckpointSaver:
@@ -87,7 +88,7 @@ def build_graph(checkpointer: BaseCheckpointSaver | None = None) -> StateGraph:
         """
         Routes the workflow based on the planner's decision.
         """
-        if state["current_query"] == "CONVERSATIONAL":
+        if state["current_query"] in {"CONVERSATIONAL", OUT_OF_SCOPE_LABEL}:
             return "responder"
         return "retriever"
 

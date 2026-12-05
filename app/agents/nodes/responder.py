@@ -4,6 +4,7 @@ from tenacity import before_sleep_log, retry, stop_after_attempt, wait_exponenti
 from app.agents.prompt_utils import format_recent_history
 from app.agents.state import AgentState
 from app.gateway import chat_completion, extract_cache_status
+from app.policy import OUT_OF_SCOPE_LABEL, SCOPE_REFUSAL, SUPPORTED_TOPICS
 
 MAX_CONTEXT_CHARS = 20_000
 
@@ -20,11 +21,20 @@ def generate_node(state: AgentState):
 
     user_msg = state["messages"][-1]["content"] if state["messages"] else ""
 
+    if query == OUT_OF_SCOPE_LABEL:
+        return {
+            "final_answer": SCOPE_REFUSAL,
+            "status": "Outside the assistant's supported scope.",
+            "plan": state["plan"] + ["Intent: Out of scope", "Retrieval: Skipped"],
+            "messages": [{"role": "assistant", "content": SCOPE_REFUSAL}],
+        }
+
     if query == "CONVERSATIONAL":
         logfire.info("Generating conversational response using memory.")
         prompt = (
-            "You are a friendly Enterprise AI Assistant. Answer the latest message "
-            "using the recent conversation.\n\n"
+            f"You are an Enterprise IT Assistant focused on {SUPPORTED_TOPICS}. "
+            "Answer only in-scope greetings and follow-ups using recent conversation. "
+            f"If the latest message is unrelated to these topics, reply exactly: {SCOPE_REFUSAL}\n\n"
             f"Recent conversation:\n{history_str or '(none)'}\n\n"
             f"Latest message:\n{user_msg}"
         )
@@ -41,8 +51,10 @@ def generate_node(state: AgentState):
                 break
 
         prompt = (
-            "You are a Senior Technical Architect. Answer the question using the "
-            "technical context provided.\n\n"
+            f"You are a Senior Technical Architect focused on {SUPPORTED_TOPICS}. "
+            "Answer only in-scope questions using the technical context provided. "
+            "If the question is outside scope, use the standard refusal. If the context "
+            "does not support an in-scope answer, say what information is missing.\n\n"
             f"Technical context:\n{full_context or '(no relevant documents found)'}\n\n"
             f"Recent conversation:\n{history_str or '(none)'}\n\n"
             f"User question:\n{user_msg}"
