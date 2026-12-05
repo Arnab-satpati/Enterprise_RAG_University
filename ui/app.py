@@ -5,9 +5,8 @@ import uuid
 import logfire
 import requests
 import streamlit as st
+from document_manager import render_document_manager
 from dotenv import load_dotenv
-
-from ui.document_manager import render_document_manager
 
 # Load environment variables explicitly from the root directory
 env_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".env"))

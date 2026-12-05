@@ -5,8 +5,7 @@ import uuid
 import logfire
 import requests
 import streamlit as st
-
-from ui.document_manager import render_document_manager
+from document_manager import render_document_manager
 
 
 def _secret(key: str, default: str = "") -> str:
