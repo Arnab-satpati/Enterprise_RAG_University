@@ -7,17 +7,17 @@ from app.services.retrieval.ranking_service import rerank_documents
 
 def retrieve_node(state: AgentState):
     """
-    Performs vector search and semantic reranking for technical queries.
+    Performs vector search and semantic reranking over shared and user-owned documents.
     """
     query = state["current_query"]
 
     # Standard Retrieval Logic
     with logfire.span("🔍 Knowledge Retrieval"):
         logfire.info(f"Searching Qdrant for: {query}")
-        raw_results = search_enterprise_knowledge(query, limit=15)
+        raw_results = search_enterprise_knowledge(query, limit=15, user_id=state.get("user_id"))
         logfire.info(f"Retrieved {len(raw_results)} candidates from Vector DB")
 
-        doc_contents = [doc["content"] for doc in raw_results]
+        doc_contents = [f"Source: {doc['source']}\n{doc['content']}" for doc in raw_results]
 
         with logfire.span("⚖️ Semantic Reranking"):
             reranked_contents = rerank_documents(query, doc_contents, top_n=5)
@@ -27,6 +27,6 @@ def retrieve_node(state: AgentState):
 
     return {
         "documents": formatted_docs,
-        "status": "Found technical context.",
+        "status": "Found document context.",
         "plan": state["plan"] + ["Context Retrieved"],
     }

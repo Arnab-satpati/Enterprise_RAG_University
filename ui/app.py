@@ -7,6 +7,8 @@ import requests
 import streamlit as st
 from dotenv import load_dotenv
 
+from ui.document_manager import render_document_manager
+
 # Load environment variables explicitly from the root directory
 env_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".env"))
 load_dotenv(dotenv_path=env_path)
@@ -51,25 +53,30 @@ if "session_id" not in st.session_state:
     st.session_state.session_id = str(uuid.uuid4())
     logfire.info(f"✨ New User Session Created: {st.session_state.session_id}")
 
+if "thread_id" not in st.session_state:
+    st.session_state.thread_id = str(uuid.uuid4())
+
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
 
 # --- SIDEBAR ---
 with st.sidebar:
-    st.title("🧠 Agent OS")
+    st.title("📚 Document RAG")
     st.markdown("---")
     st.success(f"Logfire: {LOGFIRE_STATUS}")
-    st.info(f"Memory ID: {st.session_state.session_id[:8]}")
+    st.info(f"Memory ID: {st.session_state.thread_id[:8]}")
+    base_url = os.getenv("BACKEND_URL", "http://localhost:8000").rstrip("/")
+    render_document_manager(base_url, os.getenv("RAG_API_KEY", ""), st.session_state.session_id)
 
     if st.button("🗑️ Clear History & Memory", width="stretch", type="primary"):
-        logfire.warn(f"🗑️ Memory Wipe Triggered for session: {st.session_state.session_id}")
+        logfire.warn(f"🗑️ Memory Wipe Triggered for thread: {st.session_state.thread_id}")
         st.session_state.messages = []
-        st.session_state.session_id = str(uuid.uuid4())
+        st.session_state.thread_id = str(uuid.uuid4())
         st.rerun()
 
 # --- MAIN CHAT ---
-st.title("🤖 Enterprise Agentic Assistant")
+st.title("🤖 Personal Document RAG Assistant")
 
 
 # Display history
@@ -94,10 +101,11 @@ if prompt := st.chat_input("Ask about your documentation..."):
                     with logfire.span("📡 Calling RAG Backend"):
                         base_url = os.getenv("BACKEND_URL", "http://localhost:8000")
                         url = f"{base_url}/query"
-                        payload = {"q": prompt, "thread_id": st.session_state.session_id}
+                        payload = {"q": prompt, "thread_id": st.session_state.thread_id}
                         headers = {
                             "Content-Type": "application/json",
                             "Authorization": f"Bearer {os.getenv('RAG_API_KEY', '')}",
+                            "X-User-Id": st.session_state.session_id,
                         }
                         # First guardrails invocation can be slow as NeMo downloads
                         # configs/models; allow up to 3 minutes.

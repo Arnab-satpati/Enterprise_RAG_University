@@ -6,6 +6,8 @@ import logfire
 import requests
 import streamlit as st
 
+from ui.document_manager import render_document_manager
+
 
 def _secret(key: str, default: str = "") -> str:
     """Read from Streamlit secrets first, then environment variables."""
@@ -41,6 +43,9 @@ if "session_id" not in st.session_state:
     st.session_state.session_id = str(uuid.uuid4())
     logfire.info(f"✨ New User Session Created: {st.session_state.session_id}")
 
+if "thread_id" not in st.session_state:
+    st.session_state.thread_id = str(uuid.uuid4())
+
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
@@ -62,18 +67,19 @@ if UI_ACCESS_CODE and not st.session_state.authenticated:
     st.stop()
 
 with st.sidebar:
-    st.title("🧠 Agent OS")
+    st.title("📚 Document RAG")
     st.markdown("---")
     st.caption(f"Backend: `{BACKEND_URL}`")
+    render_document_manager(BACKEND_URL, RAG_API_KEY, st.session_state.session_id)
 
     st.markdown("---")
     st.success(f"Logfire: {LOGFIRE_STATUS}")
-    st.info(f"Memory ID: {st.session_state.session_id[:8]}")
+    st.info(f"Memory ID: {st.session_state.thread_id[:8]}")
 
     if st.button("🗑️ Clear History & Memory", width="stretch", type="primary"):
-        logfire.warning(f"🗑️ Memory Wipe Triggered for session: {st.session_state.session_id}")
+        logfire.warning(f"🗑️ Memory Wipe Triggered for thread: {st.session_state.thread_id}")
         st.session_state.messages = []
-        st.session_state.session_id = str(uuid.uuid4())
+        st.session_state.thread_id = str(uuid.uuid4())
         st.rerun()
 
     if UI_ACCESS_CODE:
@@ -81,7 +87,7 @@ with st.sidebar:
             st.session_state.authenticated = False
             st.rerun()
 
-st.title("🤖 Enterprise Agentic Assistant")
+st.title("🤖 Personal Document RAG Assistant")
 
 for message in st.session_state.messages:
     avatar = AI_AVATAR if message["role"] == "assistant" else USER_AVATAR
@@ -108,7 +114,7 @@ if prompt := st.chat_input("Ask about your documentation..."):
                     with logfire.span("📡 Calling RAG Backend"):
                         response = requests.post(
                             f"{BACKEND_URL}/query",
-                            json={"q": prompt, "thread_id": st.session_state.session_id},
+                            json={"q": prompt, "thread_id": st.session_state.thread_id},
                             headers=headers,
                             timeout=120,
                         )

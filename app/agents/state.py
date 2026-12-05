@@ -1,5 +1,5 @@
 import operator
-from typing import Annotated, List, TypedDict
+from typing import Annotated, List, NotRequired, TypedDict
 
 
 class AgentState(TypedDict):
@@ -11,3 +11,4 @@ class AgentState(TypedDict):
     plan: List[str]
     status: str
     final_answer: str
+    user_id: NotRequired[str | None]

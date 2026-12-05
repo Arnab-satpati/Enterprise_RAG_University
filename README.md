@@ -1,9 +1,10 @@
-# Enterprise Agentic RAG (Free University Pilot)
+# Document-grounded RAG (Free University Pilot)
 
 A production-grade RAG system built with **LangGraph**, **Groq free tier** (OpenAI-compatible),
 **Jina AI Embeddings/Reranker**, and **Qdrant Cloud**. It distinguishes between technical
 "True Data" and random "Noisy Data" using semantic re-ranking, history-aware planning, and
-NeMo Guardrails for input/output safety.
+NeMo Guardrails for input/output safety. Users can also upload a private session knowledge
+base, so answers are no longer limited to the built-in Kubernetes and enterprise corpus.
 
 The recommended deployment is **100% free and requires no credit card**: a new GitHub
 repository, **Render free web service** (API), Streamlit Community Cloud (UI), Qdrant
@@ -12,11 +13,12 @@ Cloud, Jina, and Groq. AWS/GCP/Hugging Face paid plans are not used on the live 
 ## Key Features
 
 - **Agentic Intelligence**: LangGraph for cyclic reasoning, multi-step planning, and conversation memory.
-- **Guardrails**: NeMo Guardrails gate blocks off-topic, jailbreak, and injection inputs before any retrieval.
+- **Guardrails**: NeMo blocks jailbreaks, credential disclosure, and unsafe cyber requests before retrieval.
 - **LLM Gateway**: Provider-agnostic routing with Groq primary and Gemini fallback; Portkey remains optional.
-- **Enterprise Search**: Qdrant Cloud for high-performance vector search + Jina AI Reranker API for semantic reranking.
+- **Document Search**: Qdrant searches the shared corpus and only the current session's private uploads.
 - **Jina AI Embeddings**: `jina-embeddings-v3` (1024-dim) via Jina API; local `mxbai` fallback is optional and disabled in the production image.
-- **Local Document Parsing**: PDF, HTML, TXT, DOCX, PPTX parsed entirely on-device — no external OCR service.
+- **Document Uploads**: PDF, HTML, TXT, DOCX, and PPTX files up to 10 MB can be uploaded, replaced, and deleted from the UI; uploads expire after 7 days.
+- **Document Parsing**: PDF, HTML, TXT, DOCX, and PPTX are parsed by the API — no external OCR service.
 - **Observability**: Full trace nesting with **Pydantic Logfire** and **LangSmith** across every agent node.
 - **Metrics**: Prometheus `/metrics` endpoint with custom RAG and guardrails counters.
 - **Synchronous `/query`**: The LangGraph pipeline runs directly inside the `/query` endpoint and returns the final answer.
@@ -171,7 +173,34 @@ uvicorn app.main:app --reload --port 8000
 streamlit run ui/st_cloud_ui.py
 ```
 
-### 5. Query the API
+### 5. Manage your documents
+
+The Streamlit sidebar includes **Your documents**. Upload PDF, TXT, HTML, DOCX, or PPTX
+files up to 10 MB each. Uploads are private to the current Streamlit session, replace a
+same-name file for that session, and can be deleted from the sidebar. They expire after
+7 days. Answers can use both the shared Qdrant corpus and the current session's uploads.
+
+The API also exposes authenticated document management endpoints:
+
+```powershell
+curl -X POST "http://localhost:8000/documents" `
+  -H "Authorization: Bearer $env:RAG_API_KEY" `
+  -H "X-User-Id: demo-session-id" `
+  -F "file=@notes.pdf"
+
+curl "http://localhost:8000/documents" `
+  -H "Authorization: Bearer $env:RAG_API_KEY" `
+  -H "X-User-Id: demo-session-id"
+
+curl -X DELETE "http://localhost:8000/documents/<document-id>" `
+  -H "Authorization: Bearer $env:RAG_API_KEY" `
+  -H "X-User-Id: demo-session-id"
+```
+
+Use the same session ID for document upload, listing, deletion, and `/query`. The
+deployed UI generates this ID per app session; it is not an account identity.
+
+### 6. Query the API
 
 ```powershell
 curl -X POST "http://localhost:8000/query" `
@@ -183,7 +212,7 @@ curl -X POST "http://localhost:8000/query" `
 # Response: {"question": "...", "answer": "...", "thought_process": [...], "status": "...", "sources": [...]}
 ```
 
-### 6. Run the eval suite
+### 7. Run the eval suite
 
 ```powershell
 # Headless CLI runner (requires backend + BACKEND_URL/RAG_API_KEY)

@@ -21,13 +21,15 @@ if settings.LOGFIRE_TOKEN:
     )
 
 # Now safe to import app modules - logfire is already active
+import os
+import tempfile
 import threading
 import time
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -38,8 +40,15 @@ from pydantic import BaseModel
 from app.agents.graph import build_graph
 from app.guardrails import guard, initialize_rails
 from app.health import router as health_router
+from app.ingestion.loaders import SUPPORTED_FILE_EXTENSIONS
 from app.logging import set_request_id
 from app.services.health.connection_checker import check_all_connections, log_connection_summary
+from app.services.retrieval.document_service import (
+    delete_user_document,
+    ingest_user_document,
+    list_user_documents,
+)
+from app.services.retrieval.qdrant_service import start_expired_document_cleanup
 
 # Custom Prometheus metrics
 RAG_REQUESTS_TOTAL = Counter(
@@ -166,8 +175,28 @@ def rate_limit(times: int = None, seconds: int = None):
     return app_limiter.limit(_resolve_rule)
 
 
+MAX_DOCUMENT_UPLOAD_BYTES = 10 * 1024 * 1024
+
+
+def _validate_user_id(user_id: str | None) -> str:
+    if not user_id or not user_id.strip() or len(user_id) > 128:
+        raise HTTPException(status_code=400, detail="A valid X-User-Id session header is required.")
+    return user_id.strip()
+
+
+def _safe_upload_filename(filename: str | None) -> str:
+    normalized = (filename or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if not normalized or len(normalized) > 255 or any(ord(character) < 32 for character in normalized):
+        raise HTTPException(status_code=400, detail="A valid document filename is required.")
+    extension = normalized.rsplit(".", 1)[-1].lower() if "." in normalized else ""
+    if extension not in SUPPORTED_FILE_EXTENSIONS:
+        supported = ", ".join(sorted(SUPPORTED_FILE_EXTENSIONS))
+        raise HTTPException(status_code=415, detail=f"Unsupported document type. Supported types: {supported}.")
+    return normalized
+
+
 # Initialize FastAPI
-app = FastAPI(title="Enterprise Agentic RAG API", version=settings.APP_VERSION)
+app = FastAPI(title="Document RAG API", version=settings.APP_VERSION)
 app.include_router(health_router)
 
 if settings.cors_origins:
@@ -235,6 +264,7 @@ def startup_event():
     # Verify all external dependencies are reachable.
     connection_results = check_all_connections()
     all_healthy = log_connection_summary(connection_results)
+    start_expired_document_cleanup()
     if settings.STRICT_STARTUP and not all_healthy:
         failed = [name for name, r in connection_results.items() if r.critical and not r.healthy]
         raise RuntimeError(f"STRICT_STARTUP enabled; failing critical services: {', '.join(failed)}")
@@ -250,7 +280,7 @@ class QueryRequest(BaseModel):
 
 @app.get("/")
 def home():
-    return {"message": "Enterprise LangGraph RAG API is live."}
+    return {"message": "Document-grounded RAG API is live."}
 
 
 @app.get("/version")
@@ -287,8 +317,11 @@ def query(
     Returns the final answer, thought process, status, and sources.
     """
     q = body.q
-    user_id = request.headers.get("X-User-Id", "anonymous")
-    if not _check_daily_cap(user_id):
+    user_id = request.headers.get("X-User-Id")
+    if user_id is not None:
+        user_id = _validate_user_id(user_id)
+    thread_owner = user_id or "anonymous"
+    if not _check_daily_cap(thread_owner):
         RAG_REQUESTS_TOTAL.labels(status="capped").inc()
         return JSONResponse(
             status_code=429,
@@ -296,7 +329,7 @@ def query(
         )
 
     raw_thread_id = body.thread_id or "default"
-    thread_id = f"{user_id}:{raw_thread_id}"
+    thread_id = f"{thread_owner}:{raw_thread_id}"
     request_id = str(uuid.uuid4())
     set_request_id(request_id)
 
@@ -327,6 +360,7 @@ def query(
                 "documents": [],
                 "plan": ["Start"],
                 "status": "Initializing Graph...",
+                "user_id": user_id,
             }
             config = {"configurable": {"thread_id": thread_id}}
             final_output = rag_agent.invoke(initial_state, config=config)
@@ -361,3 +395,68 @@ def query(
                     "message": "Failed to process request. Please try again later.",
                 },
             )
+
+
+@app.post("/documents")
+@rate_limit(times=10, seconds=60)
+def upload_document(
+    request: Request,
+    file: UploadFile = File(...),
+    user_id: str | None = Header(default=None, alias="X-User-Id"),
+    _api_key: str = Depends(verify_api_key),
+):
+    """Upload a private document for this app session, replacing a same-name upload."""
+    owner_id = _validate_user_id(user_id)
+    filename = _safe_upload_filename(file.filename)
+    contents = file.file.read(MAX_DOCUMENT_UPLOAD_BYTES + 1)
+    if len(contents) > MAX_DOCUMENT_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Documents must be 10 MB or smaller.")
+    if not contents:
+        raise HTTPException(status_code=400, detail="The uploaded document is empty.")
+
+    extension = filename.rsplit(".", 1)[-1].lower()
+    temp_path = None
+    try:
+        descriptor, temp_path = tempfile.mkstemp(suffix=f".{extension}")
+        with os.fdopen(descriptor, "wb") as temporary_file:
+            temporary_file.write(contents)
+        document = ingest_user_document(
+            file_path=temp_path,
+            filename=filename,
+            owner_id=owner_id,
+            size_bytes=len(contents),
+        )
+        return {"document": document}
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    except Exception as e:
+        logfire.error(f"Document upload processing failed: {e}")
+        raise HTTPException(status_code=500, detail="The document could not be processed.") from e
+    finally:
+        if temp_path and os.path.exists(temp_path):
+            os.unlink(temp_path)
+
+
+@app.get("/documents")
+@rate_limit(times=60, seconds=60)
+def get_user_documents(
+    request: Request,
+    user_id: str | None = Header(default=None, alias="X-User-Id"),
+    _api_key: str = Depends(verify_api_key),
+):
+    """List unexpired documents owned by the requesting app session."""
+    return {"documents": list_user_documents(_validate_user_id(user_id))}
+
+
+@app.delete("/documents/{document_id}")
+@rate_limit(times=30, seconds=60)
+def remove_user_document(
+    request: Request,
+    document_id: uuid.UUID,
+    user_id: str | None = Header(default=None, alias="X-User-Id"),
+    _api_key: str = Depends(verify_api_key),
+):
+    """Delete one document only if it belongs to the requesting app session."""
+    if not delete_user_document(_validate_user_id(user_id), str(document_id)):
+        raise HTTPException(status_code=404, detail="Document not found.")
+    return {"deleted": True}

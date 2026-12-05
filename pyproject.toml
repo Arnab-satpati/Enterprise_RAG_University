@@ -10,6 +10,7 @@ requires-python = ">=3.11"
 dependencies = [
     # --- CORE API ---
     "fastapi==0.136.1",
+    "python-multipart==0.0.34",
     "uvicorn[standard]==0.46.0",
     "python-dotenv==1.2.2",
     "requests==2.33.1",
