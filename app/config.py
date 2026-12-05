@@ -133,7 +133,7 @@ class Settings(BaseSettings):
             return self.JUDGE_MODEL
         defaults = {
             "groq": "openai/gpt-oss-120b",
-            "gemini": "gemini-2.5-flash",
+            "gemini": "models/gemini-3.5-flash-lite",
             "openai": "gpt-4o-mini",
         }
         return defaults.get(self.judge_provider, self.LLM_PRIMARY_MODEL)
