@@ -1,8 +1,8 @@
 """
 Phase 2 — RAGAS + Tool Correctness metrics.
-Uses a dedicated OpenAI judge key so production OPENAI_API_KEY is never exhausted by eval runs.
-All LLM-based metrics run one sample at a time with short cooldowns between sub-batches
-and experiments as a conservative rate-limit buffer.
+Uses an OpenAI-compatible judge (Groq/Gemini free tiers by default) so evals do not
+require paid OpenAI access. All LLM-based metrics run one sample at a time with short
+cooldowns between sub-batches and experiments as a conservative rate-limit buffer.
 Contexts are truncated to 300 chars (2 chunks max) so no single request exceeds the limit.
 """
 
@@ -22,8 +22,22 @@ from ragas.metrics.collections import (
     Faithfulness,
 )
 
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 OPENAI_BASE_URL = "https://api.openai.com/v1"
-JUDGE_MODEL = "gpt-5-mini"
+
+JUDGE_PROVIDER = os.getenv("JUDGE_PROVIDER", "groq" if os.getenv("GROQ_API_KEY") else "openai").lower()
+DEFAULT_JUDGE_MODELS = {
+    "groq": "openai/gpt-oss-120b",
+    "gemini": "gemini-2.5-flash",
+    "openai": "gpt-4o-mini",
+}
+JUDGE_MODEL = os.getenv("JUDGE_MODEL") or DEFAULT_JUDGE_MODELS.get(JUDGE_PROVIDER, "gpt-4o-mini")
+JUDGE_BASE_URL = os.getenv("JUDGE_BASE_URL") or {
+    "groq": GROQ_BASE_URL,
+    "gemini": GEMINI_BASE_URL,
+    "openai": OPENAI_BASE_URL,
+}.get(JUDGE_PROVIDER, OPENAI_BASE_URL)
 COOLDOWN_STANDARD = 62
 COOLDOWN_MINI = 40  # between individual samples — conservative rate-limit buffer
 GENERAL_BATCH_SIZE = 1  # one sample at a time: abatch_score fires calls concurrently per sample,
@@ -33,8 +47,17 @@ CONTEXT_LIMIT = 2  # number of context chunks passed to RAGAS per sample
 
 
 def _build_judge():
-    api_key = os.getenv("JUDGE_OPENAI_API_KEY") or os.getenv("OPENAI_API_KEY")
-    client = AsyncOpenAI(api_key=api_key, base_url=OPENAI_BASE_URL)
+    api_key = os.getenv("JUDGE_API_KEY") or {
+        "groq": os.getenv("GROQ_API_KEY"),
+        "gemini": os.getenv("GEMINI_API_KEY"),
+        "openai": os.getenv("JUDGE_OPENAI_API_KEY") or os.getenv("OPENAI_API_KEY"),
+    }.get(JUDGE_PROVIDER)
+    if not api_key:
+        raise RuntimeError(
+            f"No judge API key configured for JUDGE_PROVIDER={JUDGE_PROVIDER}. "
+            "Set JUDGE_API_KEY or the matching provider key."
+        )
+    client = AsyncOpenAI(api_key=api_key, base_url=JUDGE_BASE_URL)
     llm = llm_factory(JUDGE_MODEL, provider="openai", client=client)
     embeddings = HuggingFaceEmbeddings(
         model="sentence-transformers/all-MiniLM-L6-v2",

@@ -1,0 +1,11 @@
+{
+  "faithfulness": 0.80,
+  "answer_relevancy": 0.75,
+  "context_precision": 0.70,
+  "context_recall": 0.70,
+  "answer_correctness": 0.70,
+  "tool_correctness": 0.80,
+  "guardrail_accuracy": 0.90,
+  "guardrail_recall": 0.95,
+  "guardrail_precision": 0.80
+}

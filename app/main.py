@@ -14,17 +14,21 @@ if not _logfire_base_url and settings.LOGFIRE_TOKEN:
     if settings.LOGFIRE_TOKEN.startswith("pylf_v2_eu_"):
         _logfire_base_url = "https://logfire-eu.pydantic.dev"
 
-logfire.configure(
-    token=settings.LOGFIRE_TOKEN,
-    advanced=logfire.AdvancedOptions(base_url=_logfire_base_url) if _logfire_base_url else None,
-)
+if settings.LOGFIRE_TOKEN:
+    logfire.configure(
+        token=settings.LOGFIRE_TOKEN,
+        advanced=logfire.AdvancedOptions(base_url=_logfire_base_url) if _logfire_base_url else None,
+    )
 
 # Now safe to import app modules - logfire is already active
+import threading
 import time
 import uuid
+from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from prometheus_client import Counter, Histogram
@@ -63,6 +67,13 @@ def _init_rate_limiter():
     from slowapi.errors import RateLimitExceeded
     from slowapi.extension import _rate_limit_exceeded_handler
     from slowapi.util import get_remote_address
+
+    if not settings.redis_url:
+        app.state.limiter = Limiter(key_func=get_remote_address)
+        app.state.rate_limiter_storage = "memory"
+        app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+        logfire.info("🚦 Rate limiting initialized in-memory (Upstash not configured).")
+        return True
 
     try:
         storage = RedisStorage(settings.redis_url)
@@ -156,8 +167,50 @@ def rate_limit(times: int = None, seconds: int = None):
 
 
 # Initialize FastAPI
-app = FastAPI(title="Enterprise Agentic RAG API")
+app = FastAPI(title="Enterprise Agentic RAG API", version=settings.APP_VERSION)
 app.include_router(health_router)
+
+if settings.cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    """Add conservative security headers to every response."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
+
+
+# Per-user daily request cap (in-memory; one free HF Space instance).
+_daily_lock = threading.Lock()
+_daily_counts: dict[str, tuple[str, int]] = {}
+
+
+def _check_daily_cap(user_id: str) -> bool:
+    """Return False when the user has exceeded DAILY_REQUEST_CAP for today."""
+    if settings.DAILY_REQUEST_CAP <= 0:
+        return True
+    today = datetime.now(timezone.utc).date().isoformat()
+    with _daily_lock:
+        day, count = _daily_counts.get(user_id, (today, 0))
+        if day != today:
+            day, count = today, 0
+        if count >= settings.DAILY_REQUEST_CAP:
+            _daily_counts[user_id] = (day, count)
+            return False
+        _daily_counts[user_id] = (day, count + 1)
+        return True
+
 
 # Expose Prometheus metrics at /metrics with default request instrumentation.
 Instrumentator().instrument(app).expose(app, endpoint="/metrics", include_in_schema=False)
@@ -172,12 +225,19 @@ def startup_event():
 
     app.state.rate_limiter_enabled = _init_rate_limiter()
 
+    if settings.FREE_MODE:
+        logfire.info(
+            "🆓 Free mode enabled",
+            provider=settings.LLM_PROVIDER,
+            model=settings.LLM_PRIMARY_MODEL,
+        )
+
     # Verify all external dependencies are reachable.
     connection_results = check_all_connections()
     all_healthy = log_connection_summary(connection_results)
     if settings.STRICT_STARTUP and not all_healthy:
-        failed = [name for name, r in connection_results.items() if not r.healthy]
-        raise RuntimeError(f"STRICT_STARTUP enabled; failing services: {', '.join(failed)}")
+        failed = [name for name, r in connection_results.items() if r.critical and not r.healthy]
+        raise RuntimeError(f"STRICT_STARTUP enabled; failing critical services: {', '.join(failed)}")
 
     if not settings.API_KEY:
         logfire.warning("🔓 RAG_API_KEY is not set — /query is open to anyone. Set it in production.")
@@ -191,6 +251,16 @@ class QueryRequest(BaseModel):
 @app.get("/")
 def home():
     return {"message": "Enterprise LangGraph RAG API is live."}
+
+
+@app.get("/version")
+def version():
+    """Expose deploy metadata for CI/CD and the UI."""
+    return {
+        "version": settings.APP_VERSION,
+        "free_mode": settings.FREE_MODE,
+        "provider": settings.LLM_PROVIDER,
+    }
 
 
 @app.get("/graph")
@@ -217,7 +287,16 @@ def query(
     Returns the final answer, thought process, status, and sources.
     """
     q = body.q
-    thread_id = body.thread_id
+    user_id = request.headers.get("X-User-Id", "anonymous")
+    if not _check_daily_cap(user_id):
+        RAG_REQUESTS_TOTAL.labels(status="capped").inc()
+        return JSONResponse(
+            status_code=429,
+            content={"status": "error", "message": "Daily request cap reached. Please try again tomorrow."},
+        )
+
+    raw_thread_id = body.thread_id or "default"
+    thread_id = f"{user_id}:{raw_thread_id}"
     request_id = str(uuid.uuid4())
     set_request_id(request_id)
 

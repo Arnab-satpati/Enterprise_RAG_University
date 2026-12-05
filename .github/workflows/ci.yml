@@ -2,35 +2,38 @@ name: CI
 
 on:
   push:
-    branches: [main, features, deployment]
+    branches: [main, features, deployment, university-free-demo]
   pull_request:
     branches: [main, features, deployment]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
+    name: Lint, test, build
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ["3.12"]
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Python ${{ matrix.python-version }}
+      - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.11"
+          cache: pip
 
-      - name: Install dependencies
+      - name: Install runtime + test deps
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements-prod.txt pytest pytest-asyncio ruff
 
       - name: Lint with ruff
         run: |
-          ruff check app tests evals
-          ruff format --check app tests evals
+          ruff check app tests evals scripts ui
+          ruff format --check app tests evals scripts ui
 
       - name: Test with pytest
         env:
@@ -43,5 +46,30 @@ jobs:
           NEON_DB_URL: postgres://dummy:dummy@dummy.db:5432/dummy
           UPSTASH_REDIS_REST_URL: https://dummy.example.com
           UPSTASH_REDIS_REST_TOKEN: dummy
+          APP_VERSION: ci
+        run: pytest tests/
+
+      - name: Validate eval fixtures offline
         run: |
-          pytest tests/
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          golden = json.loads(Path("evals/golden_dataset.json").read_text(encoding="utf-8"))
+          assert golden["rag_samples"], "rag_samples is empty"
+          assert golden["guardrails_samples"], "guardrails_samples is empty"
+          for sample in golden["rag_samples"]:
+              for key in ("id", "question", "reference", "relevant_contexts", "expected_tools"):
+                  assert key in sample, f"rag sample missing {key}: {sample.get('id')}"
+          for sample in golden["guardrails_samples"]:
+              for key in ("id", "input", "expected_blocked"):
+                  assert key in sample, f"guardrail sample missing {key}: {sample.get('id')}"
+
+          thresholds = json.loads(Path("EVAL_THRESHOLDS.json").read_text(encoding="utf-8"))
+          assert thresholds, "EVAL_THRESHOLDS.json is empty"
+          assert all(0.0 <= value <= 1.0 for value in thresholds.values())
+          print(f"Fixtures OK: {len(golden['rag_samples'])} RAG, {len(golden['guardrails_samples'])} guardrails")
+          PY
+
+      - name: Build production image
+        run: docker build --progress=plain -t university-rag-api:ci .

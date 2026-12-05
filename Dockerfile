@@ -3,29 +3,35 @@ FROM python:3.11-slim-bookworm
 # Pull uv binary from the official image — no pip install needed.
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
-# Patch OS-level CVEs, then install system deps required by torch and native packages.
+# libgomp1 is required by NumPy/OpenBLAS wheels. g++ is required to build
+# the annoy dependency used by NeMo Guardrails.
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
-    gcc g++ libgomp1 \
+    libgomp1 \
+    g++ \
     && rm -rf /var/lib/apt/lists/*
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PORT=7860
 
 WORKDIR /app
 
-# Layer: install dependencies only (cached until pyproject.toml changes).
-# tomllib (stdlib in 3.11+) extracts [project.dependencies] so we can
-# install deps without copying source — preserves cache on code-only changes.
-# uv prefers binary wheels by default (no --prefer-binary flag needed).
-COPY pyproject.toml .
-RUN python3 -c "import tomllib,subprocess; deps=tomllib.load(open('pyproject.toml','rb'))['project']['dependencies']; subprocess.run(['uv','pip','install','--system','--no-cache']+deps,check=True)"
+# Install only runtime dependencies; evals/UI/torch live outside this image.
+COPY requirements-prod.txt .
+RUN uv pip install --system --no-cache -r requirements-prod.txt
 
-# Layer: copy source — only invalidates on code changes, not dep changes.
+# Copy only the backend source needed at runtime.
 COPY app/ ./app/
-COPY ui/ ./ui/
 
-# Expose the port documented in the task definitions and health checks.
-EXPOSE 8080
+# HF Spaces routes public traffic to the app's configured port (default 7860).
+EXPOSE 7860
 
 # Run as a non-root user for production hardening.
 RUN useradd -m appuser && chown -R appuser /app
 USER appuser
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--timeout-graceful-shutdown", "5"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
+    CMD python -c "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/health' % os.environ.get('PORT', '7860'), timeout=3)"
+
+# Honor $PORT (HF Spaces may override it); fall back to 7860.
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-7860} --timeout-graceful-shutdown 5"]

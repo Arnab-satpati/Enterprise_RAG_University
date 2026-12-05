@@ -29,7 +29,6 @@ pydantic>=2.0.0             # Data validation and settings management
 pydantic-settings           # Pydantic BaseSettings with dotenv support
 
 # --- DATA INGESTION & DOCUMENT PARSING ---
-unstructured                # Base library for DOCX/PPTX partitioning
 python-pptx                 # Parser for PowerPoint files
 python-docx                 # Parser for Word documents
 pypdf                       # Local PDF text extraction (replaces Document AI)

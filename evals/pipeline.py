@@ -13,13 +13,18 @@ import time
 import logfire
 import requests
 
-API_URL = "http://localhost:8000/query"
-STATUS_URL_TEMPLATE = "http://localhost:8000/query/status/{job_id}"
+BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:8000").rstrip("/")
+API_URL = f"{BACKEND_URL}/query"
+STATUS_URL_TEMPLATE = f"{BACKEND_URL}/query/status/{{job_id}}"
 RESPONSE_TRUNCATE = 300
-DELAY_BETWEEN_CALLS = 10  # seconds — stays within Groq RPM on the main key
+DELAY_BETWEEN_CALLS = float(os.getenv("EVAL_DELAY_BETWEEN_CALLS", "2"))  # rate-limit buffer
 REQUEST_TIMEOUT = 120  # seconds — guardrails + LangGraph + Groq can take >60s
 POLL_INTERVAL = 3  # seconds between job status polls
 MAX_POLL_ATTEMPTS = 60  # ~3 minutes max wait per sample
+
+_AUTH_HEADERS = {}
+if os.getenv("RAG_API_KEY"):
+    _AUTH_HEADERS["Authorization"] = f"Bearer {os.getenv('RAG_API_KEY')}"
 
 
 def detect_tool(thought_process: list) -> str:
@@ -44,7 +49,7 @@ def _poll_for_result(job_id: str) -> dict:
     url = STATUS_URL_TEMPLATE.format(job_id=job_id)
     for attempt in range(MAX_POLL_ATTEMPTS):
         with logfire.span("🔄 Eval polling job", job_id=job_id, attempt=attempt + 1):
-            resp = requests.get(url, timeout=REQUEST_TIMEOUT)
+            resp = requests.get(url, headers=_AUTH_HEADERS, timeout=REQUEST_TIMEOUT)
             resp.raise_for_status()
             data = resp.json()
 
@@ -64,6 +69,7 @@ def _fetch_query_result(question: str, thread_id: str) -> dict:
     resp = requests.post(
         API_URL,
         json={"q": question, "thread_id": thread_id},
+        headers=_AUTH_HEADERS,
         timeout=REQUEST_TIMEOUT,
     )
     resp.raise_for_status()
@@ -121,7 +127,7 @@ def run_pipeline(golden_dataset: dict, progress_callback=None) -> dict:
                     )
 
                 except requests.exceptions.ConnectionError:
-                    logfire.error("❌ Cannot reach FastAPI — is the app running on :8000?")
+                    logfire.error(f"❌ Cannot reach FastAPI at {BACKEND_URL} — is the backend running?")
                     sample["actual_response"] = ""
                     sample["actual_contexts"] = sample.get("relevant_contexts", [])
                     sample["actual_tools_called"] = ["unknown"]

@@ -67,6 +67,11 @@ def _init():
         _active_model = None  # Jina API is stateless; no local model to keep
         _model_type = "jina"
     else:
+        if not settings.ALLOW_LOCAL_EMBEDDING_FALLBACK:
+            raise RuntimeError(
+                "Jina Embeddings API is unavailable and ALLOW_LOCAL_EMBEDDING_FALLBACK=false. "
+                "Set a valid JINA_API_KEY or allow the local fallback (which needs torch)."
+            )
         _active_model = _load_fallback()
         _model_type = "fallback"
 
@@ -150,6 +155,11 @@ def _embed_fallback(texts: list[str]) -> list[list[float]]:
 def _ensure_fallback():
     """Switch to the local fallback model if not already active."""
     global _active_model, _model_type
+    if not settings.ALLOW_LOCAL_EMBEDDING_FALLBACK:
+        raise RuntimeError(
+            "Jina Embeddings API failed and ALLOW_LOCAL_EMBEDDING_FALLBACK=false. "
+            "The local torch fallback is disabled to keep the production image small."
+        )
     if _model_type != "fallback":
         logfire.warning("Switching to local fallback embeddings.")
         _active_model = _load_fallback()
@@ -164,6 +174,9 @@ def _embed(texts: list[str], task: str) -> list[list[float]]:
         try:
             return _embed_jina(texts, task)
         except Exception as e:
+            if not settings.ALLOW_LOCAL_EMBEDDING_FALLBACK:
+                logfire.error(f"Jina Embeddings API failed: {e}. Local fallback is disabled.")
+                raise
             logfire.error(f"Jina Embeddings API failed: {e}. Falling back to local model.")
             _ensure_fallback()
 

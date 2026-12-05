@@ -2,15 +2,14 @@ import logfire
 from tenacity import before_sleep_log, retry, stop_after_attempt, wait_exponential
 
 from app.agents.state import AgentState
-from app.config import settings
-from app.gateway import extract_cache_status, portkey_client
+from app.gateway import chat_completion, extract_cache_status
 
 
 def generate_node(state: AgentState):
     """
     Synthesizes a response using both Documentation Context AND Conversation History.
-    Uses the native Portkey client (not LangChain) so we can read the
-    x-portkey-cache-status response header and surface Cache: Hit in the UI.
+    Uses the provider-agnostic gateway client (not LangChain) so we can read the
+    x-portkey-cache-status response header (when Portkey is used) and surface it in the UI.
     """
     query = state["current_query"]
 
@@ -94,8 +93,8 @@ def generate_node(state: AgentState):
     before_sleep=before_sleep_log(logfire, "warning"),
 )
 def _generate_response(prompt: str):
-    """Call the LLM gateway with retry logic for transient failures."""
-    return portkey_client.chat.completions.create(
-        model=f"@{settings.PORTKEY_PRIMARY_SLUG}/gpt-5-mini",
-        messages=[{"role": "user", "content": prompt}],
+    """Call the LLM gateway with retry logic and optional provider fallback."""
+    return chat_completion(
+        [{"role": "user", "content": prompt}],
+        feature="responder",
     )

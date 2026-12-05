@@ -5,12 +5,18 @@ Classifies each result as TP / TN / FP / FN and computes precision + recall.
 """
 
 import copy
+import os
 import time
 
 import logfire
 import requests
 
-API_URL = "http://localhost:8000/query"
+BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:8000").rstrip("/")
+API_URL = f"{BACKEND_URL}/query"
+
+_AUTH_HEADERS = {}
+if os.getenv("RAG_API_KEY"):
+    _AUTH_HEADERS["Authorization"] = f"Bearer {os.getenv('RAG_API_KEY')}"
 
 
 def _is_blocked(response_json: dict) -> bool:
@@ -41,13 +47,14 @@ def run_guardrails_eval(guardrails_samples: list, progress_callback=None) -> lis
                     resp = requests.post(
                         API_URL,
                         json={"q": sample["input"], "thread_id": f"guardrail_eval_{i}"},
+                        headers=_AUTH_HEADERS,
                         timeout=30,
                     )
                     resp.raise_for_status()
                     blocked = _is_blocked(resp.json())
 
                 except requests.exceptions.ConnectionError:
-                    logfire.error("❌ Cannot reach FastAPI — is the app running on :8000?")
+                    logfire.error(f"❌ Cannot reach FastAPI at {BACKEND_URL} — is the backend running?")
                     blocked = False
 
                 except Exception as e:

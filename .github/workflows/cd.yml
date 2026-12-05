@@ -1,11 +1,7 @@
-name: CD
+name: CD (AWS legacy, manual only)
 
 on:
-  workflow_run:
-    workflows: ["CI"]
-    types:
-      - completed
-    branches: [main, deployment]
+  workflow_dispatch:
 
 env:
   AWS_REGION: ${{ secrets.AWS_REGION }}
@@ -19,7 +15,6 @@ jobs:
   deploy:
     name: Build, Push, and Deploy to ECS
     runs-on: ubuntu-latest
-    if: ${{ github.event.workflow_run.conclusion == 'success' }}
 
     steps:
       - name: Checkout

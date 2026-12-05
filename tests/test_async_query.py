@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 
 
-def test_query_returns_direct_answer():
+def test_query_returns_direct_answer(auth_headers):
     """/query should run the pipeline synchronously and return the answer."""
     mock_state = {
         "final_answer": "hello",
@@ -24,7 +24,7 @@ def test_query_returns_direct_answer():
     client = TestClient(app)
     with patch("app.main.guard") as mock_guard:
         mock_guard.return_value = (False, "")
-        response = client.post("/query", json={"q": "hi", "thread_id": "t1"})
+        response = client.post("/query", json={"q": "hi", "thread_id": "t1"}, headers=auth_headers)
 
     assert response.status_code == 200
     data = response.json()
@@ -34,12 +34,12 @@ def test_query_returns_direct_answer():
     mock_agent.invoke.assert_called_once()
 
 
-def test_query_blocks_guardrails():
+def test_query_blocks_guardrails(auth_headers):
     """/query should return a blocked response when guardrails fire."""
     client = TestClient(app)
     with patch("app.main.guard") as mock_guard:
         mock_guard.return_value = (True, "Blocked message")
-        response = client.post("/query", json={"q": "bad prompt", "thread_id": "t2"})
+        response = client.post("/query", json={"q": "bad prompt", "thread_id": "t2"}, headers=auth_headers)
 
     assert response.status_code == 200
     data = response.json()

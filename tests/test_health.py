@@ -59,3 +59,21 @@ def test_ready_returns_503_when_any_dependency_fails():
     data = response.json()
     assert data["status"] == "not_ready"
     assert data["checks"]["qdrant"].startswith("unavailable")
+
+
+def test_ready_ignores_optional_failures():
+    results = {
+        "qdrant": _ok("qdrant"),
+        "llm_gateway": _ok("llm_gateway"),
+        "jina_embeddings": _ok("jina_embeddings"),
+        "jina_reranker": _ok("jina_reranker"),
+        "postgres": ConnectionResult("postgres", False, "not configured", critical=False),
+        "langsmith": ConnectionResult("langsmith", False, "tracing disabled", critical=False),
+    }
+    with patch("app.health.check_all_connections", return_value=results):
+        client = TestClient(app)
+        response = client.get("/ready")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "ready"
+    assert response.json()["checks"]["postgres"] == "unavailable: not configured"

@@ -1,0 +1,62 @@
+name: Nightly Evals
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: evals
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  evals:
+    name: Live RAG + guardrails evals
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install eval deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-prod.txt ragas sentence-transformers torch
+
+      - name: Run evals
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
+          RAG_API_KEY: ${{ secrets.RAG_API_KEY }}
+          JUDGE_PROVIDER: groq
+          JUDGE_MODEL: openai/gpt-oss-120b
+          JUDGE_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          LOGFIRE_TOKEN: ${{ secrets.LOGFIRE_TOKEN }}
+          LOGFIRE_IGNORE_NO_CONFIG: 1
+        run: |
+          if [ -z "$BACKEND_URL" ]; then
+            echo "BACKEND_URL secret is not configured; skipping evals."
+            exit 0
+          fi
+          python -m evals.run_evals --metrics --fail-under
+
+      - name: Upload eval artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report
+          path: |
+            evals/report.json
+            EVAL_SUMMARY.md
+          if-no-files-found: ignore
+          retention-days: 30

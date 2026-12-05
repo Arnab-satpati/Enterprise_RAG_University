@@ -10,7 +10,7 @@ from app.config import settings
 from app.main import app
 
 
-def test_rate_limit_blocks_excessive_requests():
+def test_rate_limit_blocks_excessive_requests(auth_headers):
     """With a 1/minute limit, the second request within the window is rejected."""
     original_rate = settings.RATE_LIMIT_PER_MINUTE
     try:
@@ -21,8 +21,8 @@ def test_rate_limit_blocks_excessive_requests():
         client = TestClient(app)
         with patch("app.main.guard") as mock_guard:
             mock_guard.return_value = (True, "blocked")
-            response1 = client.post("/query", json={"q": "hi"})
-            response2 = client.post("/query", json={"q": "hi again"})
+            response1 = client.post("/query", json={"q": "hi"}, headers=auth_headers)
+            response2 = client.post("/query", json={"q": "hi again"}, headers=auth_headers)
 
         assert response1.status_code == 200
         assert response2.status_code == 429

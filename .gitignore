@@ -24,8 +24,24 @@ wheels/
 .installed.cfg
 *.egg
 
-# Environment variables
+# Environment variables & secrets
 .env
+.env.*
+!.env.example
+!.env.free.example
+.streamlit/secrets.toml
+
+# Eval and build artifacts
+evals/report.json
+EVAL_SUMMARY.md
+.pytest_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+coverage.xml
+
+# Hugging Face Space sync scratch directory
+/hf-space/
 
 # Local Vector Store
 index.faiss

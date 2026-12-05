@@ -17,26 +17,29 @@ from qdrant_client import QdrantClient
 from redis import Redis
 
 from app.config import settings
-from app.gateway.client import portkey_client
+from app.gateway.client import portkey_client, primary_model, token_kwargs
 
 
 class ConnectionResult:
     """Result of a single connectivity check."""
 
-    def __init__(self, name: str, healthy: bool, message: str = ""):
+    def __init__(self, name: str, healthy: bool, message: str = "", critical: bool = True):
         self.name = name
         self.healthy = healthy
         self.message = message
+        self.critical = critical
 
     def to_dict(self) -> dict[str, object]:
         status = "ok" if self.healthy else "unavailable"
         if self.message:
             status = f"{status}: {self.message}"
-        return {"status": status, "healthy": self.healthy, "message": self.message}
+        return {"status": status, "healthy": self.healthy, "message": self.message, "critical": self.critical}
 
 
 def _check_neon_postgres() -> ConnectionResult:
-    """Verify Neon Postgres is reachable and accepts queries."""
+    """Verify Neon Postgres is reachable and accepts queries (optional)."""
+    if not settings.postgres_uri:
+        return ConnectionResult("postgres", False, "not configured (optional)", critical=False)
     pool = None
     conn = None
     try:
@@ -52,10 +55,10 @@ def _check_neon_postgres() -> ConnectionResult:
         with conn.transaction():
             with conn.cursor() as cur:
                 cur.execute("SELECT 1")
-        return ConnectionResult("postgres", True, "Neon Postgres reachable")
+        return ConnectionResult("postgres", True, "Neon Postgres reachable", critical=False)
     except Exception as e:
         logfire.warning(f"Postgres health check failed: {e}")
-        return ConnectionResult("postgres", False, str(e))
+        return ConnectionResult("postgres", False, str(e), critical=False)
     finally:
         if conn is not None and pool is not None:
             try:
@@ -70,7 +73,9 @@ def _check_neon_postgres() -> ConnectionResult:
 
 
 def _check_upstash_redis() -> ConnectionResult:
-    """Verify Upstash Redis is reachable."""
+    """Verify Upstash Redis is reachable (optional)."""
+    if not settings.redis_url:
+        return ConnectionResult("redis", False, "not configured (optional)", critical=False)
     try:
         r = Redis.from_url(
             settings.redis_url,
@@ -78,10 +83,10 @@ def _check_upstash_redis() -> ConnectionResult:
             socket_timeout=5,
         )
         r.ping()
-        return ConnectionResult("redis", True, "Upstash Redis reachable")
+        return ConnectionResult("redis", True, "Upstash Redis reachable", critical=False)
     except Exception as e:
         logfire.warning(f"Redis health check failed: {e}")
-        return ConnectionResult("redis", False, str(e))
+        return ConnectionResult("redis", False, str(e), critical=False)
 
 
 def _check_qdrant() -> ConnectionResult:
@@ -100,16 +105,16 @@ def _check_qdrant() -> ConnectionResult:
 
 
 def _check_portkey_gateway() -> ConnectionResult:
-    """Verify Portkey LLM gateway responds to a minimal completion."""
+    """Verify the configured LLM provider responds to a minimal completion."""
     try:
         resp = portkey_client.chat.completions.create(
-            model=f"@{settings.PORTKEY_PRIMARY_SLUG}/gpt-5-mini",
+            model=primary_model(),
             messages=[{"role": "user", "content": "Say hello in one word."}],
-            max_completion_tokens=100,
+            **token_kwargs(max_tokens=100),
             timeout=10,
         )
         if resp.choices and resp.choices[0].message.content is not None:
-            return ConnectionResult("llm_gateway", True, "Portkey gateway reachable")
+            return ConnectionResult("llm_gateway", True, "LLM provider reachable")
         raise RuntimeError("empty response")
     except Exception as e:
         logfire.warning(f"LLM gateway health check failed: {e}")
@@ -182,14 +187,14 @@ def _check_logfire() -> ConnectionResult:
     the SDK is active. A missing token means all spans are silently dropped.
     """
     if not settings.LOGFIRE_TOKEN:
-        return ConnectionResult("logfire", False, "LOGFIRE_TOKEN not set — spans dropped")
-    return ConnectionResult("logfire", True, "Logfire configured")
+        return ConnectionResult("logfire", False, "LOGFIRE_TOKEN not set — spans dropped", critical=False)
+    return ConnectionResult("logfire", True, "Logfire configured", critical=False)
 
 
 def _check_langsmith() -> ConnectionResult:
     """Verify LangSmith API key is valid and the endpoint is reachable."""
     if not settings.LANGSMITH_API_KEY:
-        return ConnectionResult("langsmith", False, "LANGSMITH_API_KEY not set — tracing disabled")
+        return ConnectionResult("langsmith", False, "LANGSMITH_API_KEY not set — tracing disabled", critical=False)
     try:
         response = requests.get(
             f"{settings.LANGSMITH_ENDPOINT}/ok",
@@ -197,10 +202,12 @@ def _check_langsmith() -> ConnectionResult:
             timeout=5,
         )
         response.raise_for_status()
-        return ConnectionResult("langsmith", True, f"LangSmith reachable (project: {settings.LANGSMITH_PROJECT})")
+        return ConnectionResult(
+            "langsmith", True, f"LangSmith reachable (project: {settings.LANGSMITH_PROJECT})", critical=False
+        )
     except Exception as e:
         logfire.warning(f"LangSmith health check failed: {e}")
-        return ConnectionResult("langsmith", False, str(e))
+        return ConnectionResult("langsmith", False, str(e), critical=False)
 
 
 # Ordered list of all checks to run during startup and /ready.
@@ -226,33 +233,35 @@ def check_all_connections() -> dict[str, ConnectionResult]:
 
 
 def log_connection_summary(results: dict[str, ConnectionResult]) -> bool:
-    """Log a human-readable summary. Returns True if all checks passed."""
-    healthy = all(r.healthy for r in results.values())
+    """Log a human-readable summary. Returns True if all critical checks passed."""
+    healthy = all(r.healthy for r in results.values() if r.critical)
     for name, result in results.items():
         icon = "✅" if result.healthy else "❌"
-        logfire.info(f"{icon} {name}: {result.message or result.to_dict()['status']}")
+        kind = "" if result.critical else " (optional)"
+        logfire.info(f"{icon} {name}{kind}: {result.message or result.to_dict()['status']}")
     if healthy:
-        logfire.info("🟢 All external connections healthy.")
+        logfire.info("🟢 All critical external connections healthy.")
     else:
-        logfire.warning("🟠 Some external connections are unavailable.")
+        logfire.warning("🔴 One or more critical external connections are unavailable.")
     return healthy
 
 
 def _print_cli_report(results: dict[str, ConnectionResult]) -> int:
-    """Print a CLI report and return an exit code."""
+    """Print a CLI report and return an exit code (critical checks only)."""
     healthy = True
     print("\nExternal Connection Health Report")
-    print("=" * 50)
+    print("=" * 60)
     for name, result in results.items():
         status = "OK" if result.healthy else "FAIL"
-        print(f"{status:4} {name:20} {result.message}")
-        if not result.healthy:
+        kind = "critical" if result.critical else "optional"
+        print(f"{status:4} {name:20} [{kind:8}] {result.message}")
+        if result.critical and not result.healthy:
             healthy = False
-    print("=" * 50)
+    print("=" * 60)
     if healthy:
-        print("All connections healthy.")
+        print("All critical connections healthy.")
         return 0
-    print("One or more connections failed.")
+    print("One or more critical connections failed.")
     return 1
 
 

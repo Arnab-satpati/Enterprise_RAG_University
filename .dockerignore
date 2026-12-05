@@ -20,7 +20,26 @@ tenvv/
 
 # Environment & secrets
 .env
+.env.*
+!.env.example
+!.env.free.example
+.streamlit/secrets.toml
 commands.md
+
+# Caches & local artifacts
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+processed_data/
+hf-space/
+
+# Tests, CI, tooling, and eval assets — not needed at runtime
+tests/
+scripts/
+.github/
+notebooks/
+DOCS/
+evals/
 
 # Git & IDE
 .git/
@@ -34,15 +53,8 @@ commands.md
 # Claude Code memory
 .claude/
 
-# Data — lives in GCS, not in the container
+# Data — lives in Qdrant/Neon for the free deployment, not in the container
 DATA/
-
-# Eval suite — runs locally only, not in Cloud Run
-evals/
-
-# Notebooks & docs — not needed at runtime
-notebooks/
-DOCS/
 
 # OS
 .DS_Store

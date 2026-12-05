@@ -1,20 +1,28 @@
-# Enterprise Agentic RAG (Scalable Pipeline)
+# Enterprise Agentic RAG (Free University Pilot)
 
-A production-grade, enterprise-level RAG system built with **LangGraph**, **Portkey LLM Gateway**, **OpenAI**, and **Jina AI Embeddings/Reranker**. The system distinguishes between technical "True Data" and random "Noisy Data" using semantic re-ranking, history-aware planning, and NeMo Guardrails for input/output safety.
+A production-grade RAG system built with **LangGraph**, **Groq free tier** (OpenAI-compatible),
+**Jina AI Embeddings/Reranker**, and **Qdrant Cloud**. It distinguishes between technical
+"True Data" and random "Noisy Data" using semantic re-ranking, history-aware planning, and
+NeMo Guardrails for input/output safety.
+
+The recommended deployment is **100% free and requires no credit card**: a new GitHub
+repository, **Render free web service** (API), Streamlit Community Cloud (UI), Qdrant
+Cloud, Jina, and Groq. AWS/GCP/Hugging Face paid plans are not used on the live path.
 
 ## Key Features
 
 - **Agentic Intelligence**: LangGraph for cyclic reasoning, multi-step planning, and conversation memory.
 - **Guardrails**: NeMo Guardrails gate blocks off-topic, jailbreak, and injection inputs before any retrieval.
-- **LLM Gateway**: Portkey routes all LLM calls with automatic fallback between OpenAI and Anthropic via your configured Portkey virtual providers.
+- **LLM Gateway**: Provider-agnostic routing with Groq primary and Gemini fallback; Portkey remains optional.
 - **Enterprise Search**: Qdrant Cloud for high-performance vector search + Jina AI Reranker API for semantic reranking.
-- **Jina AI Embeddings**: `jina-embeddings-v3` (1024-dim) via Jina API, with local `mxbai-embed-large-v1` fallback.
+- **Jina AI Embeddings**: `jina-embeddings-v3` (1024-dim) via Jina API; local `mxbai` fallback is optional and disabled in the production image.
 - **Local Document Parsing**: PDF, HTML, TXT, DOCX, PPTX parsed entirely on-device — no external OCR service.
 - **Observability**: Full trace nesting with **Pydantic Logfire** and **LangSmith** across every agent node.
 - **Metrics**: Prometheus `/metrics` endpoint with custom RAG and guardrails counters.
 - **Synchronous `/query`**: The LangGraph pipeline runs directly inside the `/query` endpoint and returns the final answer.
-- **API Key & Rate Limiting**: Optional bearer-token auth and Redis-backed (or in-memory) rate limiting.
-- **Evaluation Suite**: RAGAS-powered eval pipeline (6 metrics) with a dedicated Streamlit demo app and a headless `evals/run_evals.py` script.
+- **API Safety**: Bearer auth, per-IP rate limiting, per-user daily cap, CORS allowlist, and thread namespacing.
+- **Evaluation Suite**: RAGAS-powered eval pipeline (6 metrics) with a Streamlit demo app, headless runner, and threshold gates.
+- **Free Deployment**: Render free web service API + Streamlit Cloud UI + GitHub Actions.
 
 ---
 
@@ -43,7 +51,7 @@ graph TD
 ├── app/
 │   ├── agents/
 │   │   └── nodes/       # Planner, Retriever, Responder LangGraph nodes
-│   ├── gateway/         # Portkey LLM gateway — primary + fallback Groq routing
+│   ├──     gateway/         # Provider-agnostic LLM gateway (Groq primary, Gemini fallback)
 │   ├── guardrails/      # NeMo Guardrails input/output filtering
 │   ├── ingestion/
 │   │   ├── chunking/    # Paragraph-based text splitter (1500 char max)
@@ -57,8 +65,8 @@ graph TD
 ├── processed_data/      # Auto-generated — parsed & chunked JSON output per document
 ├── DOCS/                # Architectural and operational guides
 ├── DATA/                # Sample datasets (True vs Noisy documentation)
-├── Dockerfile           # Container definition (retained for reference)
-└── requirements.txt     # Pinned dependencies
+├── Dockerfile           # Slim production image for Render (PORT-aware)
+└── requirements-prod.txt # Runtime-only deps (no torch/streamlit)
 ```
 
 ---
@@ -68,14 +76,17 @@ graph TD
 | Layer | Technology |
 |-------|-----------|
 | Orchestration | LangChain + LangGraph |
-| LLMs | OpenAI `gpt-5-mini` + Anthropic fallback via **Portkey** gateway |
+| LLMs | Groq `openai/gpt-oss-120b` + Gemini `gemini-2.5-flash` fallback (free tiers); optional Portkey/OpenAI |
 | Guardrails | NeMo Guardrails |
 | Vector DB | Qdrant Cloud |
 | Reranking | Jina AI Reranker API (`jina-reranker-v3`) |
-| Embeddings | Jina AI `jina-embeddings-v3` (1024-dim) + local mxbai fallback |
+| Embeddings | Jina AI `jina-embeddings-v3` (1024-dim); optional local mxbai fallback |
 | Document Parsing | pypdf + pdfplumber (local, no OCR service) |
 | Observability | Pydantic Logfire + LangSmith |
 | Evaluation | RAGAS + custom Tool Correctness (Jaccard) |
+| API hosting | Render free web service (Docker) |
+| UI hosting | Streamlit Community Cloud |
+| CI/CD | GitHub Actions |
 
 ---
 
@@ -91,42 +102,44 @@ pip install -r requirements.txt
 
 ### 2. Configure environment
 
-Create a `.env` file with the following keys:
+Create a `.env` file with the following keys (free mode):
 
 ```env
-# OpenAI LLM
-OPENAI_API_KEY = "..."
-
-# LLM Gateway
-PORTKEY_API_KEY = "..."
+# Free LLM providers
+FREE_MODE = true
+LLM_PROVIDER = groq
+LLM_PRIMARY_MODEL = openai/gpt-oss-120b
+LLM_FALLBACK_PROVIDER = gemini
+LLM_FALLBACK_MODEL = gemini-2.5-flash
+GROQ_API_KEY = "..."
+GEMINI_API_KEY = "..."
 
 # Jina AI Embeddings + Reranker API
 JINA_API_KEY = "..."
 
 # Vector DB
 QDRANT_API_KEY = "..."
-QDRANT_CLUSTER_ENDPOINT = "https://your-cluster.cloud.qdrant.io:6333"
+QDRANT_URL = "https://your-cluster.cloud.qdrant.io:6333"
 
-# Production persistence (Neon) & cache (Upstash Redis)
-NEON_DB_URL = "postgresql://user:password@host.neon.tech/enterprise_rag?sslmode=require"
-UPSTASH_REDIS_REST_URL = "https://your-db.upstash.io"
-UPSTASH_REDIS_REST_TOKEN = "your-upstash-token"
+# Optional persistence (falls back to MemorySaver / in-memory limiter)
+NEON_DB_URL = ""
+UPSTASH_REDIS_REST_URL = ""
+UPSTASH_REDIS_REST_TOKEN = ""
 
 # API safety
 RAG_API_KEY = ""                       # set in production to require bearer auth
 RATE_LIMIT_PER_MINUTE = 20
+DAILY_REQUEST_CAP = 500
+ALLOW_LOCAL_EMBEDDING_FALLBACK = false # production image has no torch
 
 # Observability
-LOGFIRE_TOKEN = "..."
-LANGSMITH_API_KEY = "..."
+LOGFIRE_TOKEN = ""
+LANGSMITH_API_KEY = ""
 LANGSMITH_PROJECT = "enterprise_rag"
 LANGSMITH_TRACING = true
 LANGSMITH_ENDPOINT = https://api.smith.langchain.com
 
-# Evals
-JUDGE_OPENAI_API_KEY = "..."
-
-# Backend (for Streamlit UI)
+# Backend (for Streamlit UI / evals)
 BACKEND_URL = "http://localhost:8000"
 ```
 
@@ -142,7 +155,8 @@ python -m app.ingestion.processor DATA --wipe
 
 ### 4. Launch the app
 
-The `/query` endpoint runs the LangGraph pipeline synchronously. You only need the FastAPI server and (optionally) the Streamlit UI. Redis and Postgres are managed by Upstash and Neon; no local persistence services are required.
+The `/query` endpoint runs the LangGraph pipeline synchronously. Neon and Upstash are
+optional; without them the API uses `MemorySaver` and in-memory rate limiting.
 
 > **Tip:** You can verify all external connections before starting the server:
 > ```bash
@@ -154,7 +168,7 @@ The `/query` endpoint runs the LangGraph pipeline synchronously. You only need t
 uvicorn app.main:app --reload --port 8000
 
 # Terminal 2 — Streamlit UI
-streamlit run ui/app.py
+streamlit run ui/st_cloud_ui.py
 ```
 
 ### 5. Query the API
@@ -162,6 +176,8 @@ streamlit run ui/app.py
 ```powershell
 curl -X POST "http://localhost:8000/query" `
   -H "Content-Type: application/json" `
+  -H "Authorization: Bearer $env:RAG_API_KEY" `
+  -H "X-User-Id: student-1" `
   -d '{"q": "How do I start Redis for a Kubernetes work queue?", "thread_id": "user-1"}'
 
 # Response: {"question": "...", "answer": "...", "thought_process": [...], "status": "...", "sources": [...]}
@@ -170,25 +186,51 @@ curl -X POST "http://localhost:8000/query" `
 ### 6. Run the eval suite
 
 ```powershell
-# Headless CLI runner (requires backend on :8000)
-python -m evals.run_evals
+# Headless CLI runner (requires backend + BACKEND_URL/RAG_API_KEY)
+python -m evals.run_evals --metrics --fail-under
 
 # Or use the Streamlit demo
 streamlit run evals/app.py
 ```
 
+The judge defaults to Groq/Gemini free tiers. Configure `JUDGE_PROVIDER`, `JUDGE_MODEL`,
+`JUDGE_BASE_URL`, and `JUDGE_API_KEY` to override.
+
 ### 7. Run tests locally
 
 ```powershell
 # Lint + format checks
-ruff check app tests evals
-ruff format --check app tests evals
+ruff check app tests evals scripts ui
+ruff format --check app tests evals scripts ui
 
 # Unit tests
 $env:LOGFIRE_IGNORE_NO_CONFIG=1
 pytest tests/
 ```
 
+## Free Deployment (no credit card)
+
+See **[SETUP_REQUIRED.md](SETUP_REQUIRED.md)** for the one-time human checklist. See
+**[UNIVERSITY_PILOT_PACK.md](UNIVERSITY_PILOT_PACK.md)** for the demo script, access
+instructions, evaluation commands, free-tier cost sheet, and privacy notes to share
+with a university.
+
+In short:
+
+1. Create a new empty GitHub repository and push the `university-free-demo` branch.
+2. Render reads `render.yaml` and deploys the FastAPI API as a free Docker web service.
+3. Streamlit Community Cloud runs `ui/st_cloud_ui.py` and reads `BACKEND_URL`, `RAG_API_KEY`,
+   and `UI_ACCESS_CODE` from its secrets.
+4. Set runtime secrets in Render; GitHub holds only scheduled-workflow values.
+5. Ingest the corpus once with `python -m app.ingestion.processor DATA --wipe`.
+6. Nightly evals (`eval.yml`) and keepalive (`keepalive.yml`) run on GitHub Actions.
+
+Hugging Face Docker Spaces now require a paid plan, so Render is the free replacement.
+Render free services sleep after 15 idle minutes; open the API once before a demo.
+
+Local parity with Docker: `docker compose -f docker-compose.free.yml up --build` (optional;
+the live site does not require a local server).
+
 ---
 
-*Built for High-Scale Enterprise Document Intelligence.*
+*Built for High-Scale Enterprise Document Intelligence — deployed free for university pilots.*
