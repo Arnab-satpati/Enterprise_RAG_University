@@ -2,7 +2,8 @@
 # PRODUCTION REQUIREMENTS — free HF Spaces API image (pinned versions)
 # Eval/local-only packages (ragas, deepeval, streamlit, locust) are excluded.
 # torch + sentence-transformers are intentionally excluded: the API uses Jina
-# API embeddings and sets ALLOW_LOCAL_EMBEDDING_FALLBACK=false.
+# embeddings with local fallback disabled. NeMo Guardrails uses Gemini embeddings
+# instead of its default local FastEmbed model.
 # Full local deps (including the torch fallback) → requirements.txt / pyproject.
 # ==============================================================================
 
@@ -29,6 +30,7 @@ psycopg==3.3.0
 langchain==1.2.18
 langgraph==1.1.10
 langchain-google-vertexai==3.2.3
+google-genai==2.8.0
 langchain-community==0.4.1
 langchain-openai==1.2.1
 pydantic==2.13.4

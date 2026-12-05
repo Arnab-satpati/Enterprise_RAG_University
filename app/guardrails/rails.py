@@ -11,7 +11,7 @@ _rails: LLMRails | None = None
 def initialize_rails() -> None:
     """
     Build the NeMo LLMRails singleton at app startup.
-    Uses the configured free-tier LLM for fast intent classification at the gate.
+    Uses the configured free-tier LLM and Gemini embeddings for intent matching.
     """
     global _rails
 
@@ -20,12 +20,27 @@ def initialize_rails() -> None:
         logfire.info("🛡️ Guardrails disabled (GUARDRAILS_ENABLED=false).")
         return
 
+    if not settings.GEMINI_API_KEY:
+        raise RuntimeError("GEMINI_API_KEY is required for NeMo Guardrails embeddings.")
+
     guard_llm = get_langchain_llm(feature="guardrails")
 
     config = RailsConfig.from_content(colang_content=COLANG_CONTENT, yaml_content=YAML_CONTENT)
+    config.core.embedding_search_provider.parameters.update(
+        {
+            "embedding_model": "gemini-embedding-001",
+            "embedding_engine": "google",
+            "embedding_parameters": {
+                "api_key": settings.GEMINI_API_KEY,
+                "output_dimensionality": 768,
+            },
+        }
+    )
 
     _rails = LLMRails(config, llm=guard_llm)
-    logfire.info(f"🛡️ NeMo Guardrails initialised ({settings.LLM_PRIMARY_MODEL}).")
+    logfire.info(
+        f"🛡️ NeMo Guardrails initialised ({settings.LLM_PRIMARY_MODEL}; Gemini embeddings)."
+    )
 
 
 def guard(message: str) -> tuple[bool, str | None]:

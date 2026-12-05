@@ -1,5 +1,6 @@
 import logfire
 
+from app.agents.prompt_utils import format_recent_history
 from app.agents.state import AgentState
 from app.gateway import get_langchain_llm
 
@@ -11,30 +12,18 @@ def planner_node(state: AgentState):
     """
     The Planner determines if a search is needed based on the ENTIRE conversation.
     """
-    # Get the conversation history (excluding the latest message)
-    history = ""
-    for msg in state["messages"][:-1]:
-        role = "User" if msg["role"] == "user" else "Assistant"
-        history += f"{role}: {msg['content']}\n"
+    history = format_recent_history(state["messages"])
 
     user_message = state["messages"][-1]["content"] if state["messages"] else ""
 
-    prompt = f"""
-    You are an intelligent Assistant Planner.
-    Analyze the conversation history and the latest user message.
-
-    CONVERSATION HISTORY:
-    {history}
-
-    LATEST MESSAGE:
-    "{user_message}"
-
-    Task:
-    1. If the latest message is a greeting (hi, hello) or a question that can be answered using ONLY the conversation history above (e.g., "what is my name"), respond with 'CONVERSATIONAL'.
-    2. If it is a technical question about Kubernetes, Intel, or Networking that requires fresh documentation, output a refined search query.
-
-    Output ONLY 'CONVERSATIONAL' or the search query.
-    """
+    prompt = (
+        "Decide whether the latest message needs technical retrieval. Return exactly "
+        "CONVERSATIONAL for a greeting or a question answerable from recent conversation; "
+        "otherwise return a concise search query about Kubernetes, Intel, or networking. "
+        "Return only the label or query.\n\n"
+        f"Recent conversation:\n{history or '(none)'}\n\n"
+        f"Latest message:\n{user_message}"
+    )
 
     with logfire.span("🧠 Planner Decision"):
         decision = llm.invoke(prompt).content.strip()
