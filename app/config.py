@@ -1,5 +1,6 @@
 """Centralized, Pydantic-validated application settings."""
 
+import logging
 import os
 from urllib.parse import quote, urlunsplit
 
@@ -9,6 +10,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 OPENAI_BASE_URL = "https://api.openai.com/v1"
+_logger = logging.getLogger(__name__)
 
 
 class Settings(BaseSettings):
@@ -119,6 +121,14 @@ class Settings(BaseSettings):
                 raise ValueError("LLM_PROVIDER=openai requires OPENAI_API_KEY")
         else:
             raise ValueError(f"Unsupported LLM_PROVIDER: {provider}")
+
+        if provider == "gemini" and self.LLM_PRIMARY_MODEL == "gemini-2.5-flash":
+            _logger.warning(
+                "LLM_PRIMARY_MODEL gemini-2.5-flash is retired; using "
+                "models/gemini-3.5-flash-lite. Update the Render environment to match."
+            )
+            self.LLM_PRIMARY_MODEL = "models/gemini-3.5-flash-lite"
+
         return self
 
     @property
